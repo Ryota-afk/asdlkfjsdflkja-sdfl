@@ -1,0 +1,80 @@
+name: 段階2 メガの味方探し
+
+on:
+  push:
+    branches: [main]
+    paths: ['ai/**', '.github/workflows/stage2.yml']
+  workflow_dispatch:
+    inputs:
+      games_per_pair:
+        description: "1組あたりの試合数"
+        default: "8"
+
+permissions:
+  contents: write
+
+jobs:
+  search:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        mega: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+        chunk: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Showdown（2026-11-20 の f1040ec に固定）を用意
+        run: |
+          mkdir ps && cd ps
+          git init -q
+          git remote add origin https://github.com/smogon/pokemon-showdown.git
+          git fetch -q --depth 1 origin f1040ecb5f5dba252e0e351e392dc409a5089ace
+          git checkout -q FETCH_HEAD
+          npm ci --no-audit --no-fund
+          node build
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: 対戦エンジンを組み立てる
+        run: cd pebench && cargo build --release --bin pegame
+
+      - name: 味方の組を打つ
+        run: |
+          SET=$(python3 -c "import json;print(json.load(open('ai/megascr/top20.json'))[${{ matrix.mega }}]['set'])")
+          nproc
+          PSROOT=$PWD/ps PEGAME=$PWD/pebench/target/release/pegame \
+            python3 ai/megascr/run_pairs.py "$SET" ${{ matrix.chunk }} 4 ${{ github.event.inputs.games_per_pair || '8' }} out_${{ matrix.mega }}_${{ matrix.chunk }}.jsonl
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: res-${{ matrix.mega }}-${{ matrix.chunk }}
+          path: out_*.jsonl
+
+  collect:
+    needs: search
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: arts
+          merge-multiple: true
+      - name: 結果をまとめてリポジトリに保存
+        run: |
+          mkdir -p results
+          ls arts | wc -l
+          cat arts/*.jsonl > results/stage2.jsonl
+          wc -l results/stage2.jsonl
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add results/stage2.jsonl
+          git commit -m "段階2の結果" || echo "変更なし"
+          git push
